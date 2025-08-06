@@ -66,7 +66,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
     def stream_capture(self):
         if self.stream_on:
             self.send_ss()
-            tornado.ioloop.IOLoop.current().call_later(0.05, self.stream_capture)
+            tornado.ioloop.IOLoop.current().call_later(0.1, self.stream_capture)
 
     def send_ss(self):
         img_bytes = self.screenshot_binary()
@@ -92,9 +92,8 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     rh = self.shrink
                 img = img.resize((rw, rh))
 
-                # Compress to JPEG
                 buffered = BytesIO()
-                img.save(buffered, format="JPEG", quality=60)
+                img.save(buffered, format="PNG")
                 return buffered.getvalue()
             except Exception as e:
                 print("Screenshot failed:", e)

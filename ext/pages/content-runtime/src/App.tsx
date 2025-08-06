@@ -237,7 +237,7 @@ function App() {
         }
       }
     } else {
-      showImage(message, 'jpeg');
+      showImage(message, 'png');
     }
   }, [message]);
 
