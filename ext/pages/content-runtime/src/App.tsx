@@ -53,12 +53,37 @@ function App() {
   const mainRef = useRef<HTMLDivElement>(null);
   const [isHidden, setIsHidden] = useState<boolean>(false);
   const [isSuspend, setIsSuspend] = useState<boolean>(false);
-  const { message, readyState, sendMessage } = useWebSocket(extraData.websocketUrl);
+  const { message, readyState, sendMessage, disconnect } = useWebSocket(extraData.websocketUrl);
 
-  const showImage = (image: string, type: string) => {
+  // Expose disconnect function globally for cleanup
+  useEffect(() => {
+    const windowWithExtension = window as any;
+    windowWithExtension.mrdpExtension = {
+      ...windowWithExtension.mrdpExtension,
+      disconnect,
+      cleanup: () => {
+        disconnect();
+        // Additional cleanup if needed
+      }
+    };
+
+    return () => {
+      disconnect();
+      if (windowWithExtension.mrdpExtension) {
+        delete windowWithExtension.mrdpExtension;
+      }
+    };
+  }, [disconnect]);
+
+  const showImage = async (image: Blob, type: string) => {
     try {
+      // Convert Blob to base64
+      const arrayBuffer = await image.arrayBuffer();
+      const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+      const dataUrl = `data:image/${type};base64,${base64}`;
+      
       if (document.querySelector('#mmm_1234567890')) {
-        (document.querySelector('#mmm_1234567890') as HTMLImageElement).src = `data:image/${type};base64,${image}`;
+        (document.querySelector('#mmm_1234567890') as HTMLImageElement).src = dataUrl;
         return;
       }
       if(extraData.mode === '1'){
@@ -72,7 +97,7 @@ function App() {
           }
           membersDiv.querySelectorAll('img')[1]!.src =
             'https://cdn.discordapp.com/avatar-decoration-presets/a_a02f615e00ef516c98adf7e93ebe881f.png?size=40&passthrough=false';
-          membersDiv.querySelector('img')!.src = `data:image/${type};base64,${image}`;
+          membersDiv.querySelector('img')!.src = dataUrl;
           membersDiv.querySelector('img')!.setAttribute('id', 'mmm_1234567890');
         }
         if (contactDiv) {
@@ -81,14 +106,14 @@ function App() {
           }
           contactDiv.querySelectorAll('img')[1]!.src =
             'https://cdn.discordapp.com/avatar-decoration-presets/a_a02f615e00ef516c98adf7e93ebe881f.png?size=40&passthrough=false';
-          contactDiv.querySelector('img')!.src = `data:image/${type};base64,${image}`;
+          contactDiv.querySelector('img')!.src = dataUrl;
           contactDiv.querySelector('img')!.setAttribute('id', 'mmm_1234567890');
         }
       } else {
         const avatars = document.querySelectorAll('ol[data-list-id="chat-messages"] img[class^="avatar"]');
         const lastAvatar = avatars[avatars.length - 7]; 
         lastAvatar?.setAttribute('id', 'mmm_1234567890');
-        lastAvatar?.setAttribute('src', `data:image/${type};base64,${image}`);
+        lastAvatar?.setAttribute('src', dataUrl);
       }
     } catch (error) {
       console.error(error);
@@ -199,20 +224,20 @@ function App() {
 
   useEffect(() => {
     if (message === null) return;
-    const { event, param } = JSON.parse(message);
-    switch (event as string) {
-      case 'init': {
-        const [w, h] = param;
-        setScreenSize({ width: w, height: h });
-        break;
+    if (typeof message === 'string') {
+      const { event, param } = JSON.parse(message);
+      switch (event as string) {
+        case 'init': {
+          const [w, h] = param;
+          setScreenSize({ width: w, height: h });
+          break;
+        }
+        default: {
+          break;
+        }
       }
-      case 'capture': {
-        showImage(param, 'png');
-        break;
-      }
-      default: {
-        break;
-      }
+    } else {
+      showImage(message, 'jpeg');
     }
   }, [message]);
 

@@ -16,6 +16,39 @@ const Popup = () => {
   const isLight = theme === 'light';
   const [ws, setWs] = useState(extra.websocketUrl);
 
+  const removeContentScript = useCallback(async () => {
+    const [tab] = await chrome.tabs.query({ currentWindow: true, active: true });
+
+    if (tab.url!.startsWith('about:') || tab.url!.startsWith('chrome:')) {
+      chrome.notifications.create('inject-error', notificationOptions);
+      return;
+    }
+
+    // First, remove any existing content scripts by executing a cleanup script
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id! },
+      func: () => {
+        // Remove any existing script tags that might have been injected
+        const existingScripts = document.querySelectorAll('script[src*="content-runtime"]');
+        existingScripts.forEach(script => script.remove());
+        
+        // Remove any existing elements with specific identifiers from our content script
+        const existingElements = document.querySelectorAll('#mrdp-extension-main') as NodeListOf<HTMLElement>;
+        existingElements.forEach(element => element.remove());
+        
+        // Clean up any global variables or event listeners that might have been set
+        const windowWithExtension = window as any;
+        if (windowWithExtension.mrdpExtension) {
+          // Clean up any resources, event listeners, etc.
+          if (windowWithExtension.mrdpExtension.cleanup) {
+            windowWithExtension.mrdpExtension.cleanup();
+          }
+          delete windowWithExtension.mrdpExtension;
+        }
+      }
+    });
+  }, []);
+
   const injectContentScript = useCallback(async () => {
     if (ws === '') return;
     extraStorage.set({
@@ -26,19 +59,25 @@ const Popup = () => {
 
     if (tab.url!.startsWith('about:') || tab.url!.startsWith('chrome:')) {
       chrome.notifications.create('inject-error', notificationOptions);
+      return;
     }
 
-    await chrome.scripting
-      .executeScript({
+    try {
+      await removeContentScript();
+
+      // Then inject the new content script
+      await chrome.scripting.executeScript({
         target: { tabId: tab.id! },
         files: ['/content-runtime/index.iife.js'],
-      })
-      .catch(err => {
-        // Handling errors related to other paths
-        if (err.message.includes('Cannot access a chrome:// URL')) {
-          chrome.notifications.create('inject-error', notificationOptions);
-        }
       });
+    } catch (err: unknown) {
+      // Handling errors related to other paths
+      if (err instanceof Error && err.message.includes('Cannot access a chrome:// URL')) {
+        chrome.notifications.create('inject-error', notificationOptions);
+      } else {
+        console.error('Error injecting content script:', err);
+      }
+    }
   }, [ws, extra]);
 
   return (

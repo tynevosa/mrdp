@@ -1,9 +1,17 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 
 const useWebSocket = (url: string) => {
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | Blob | null>(null);
   const [readyState, setReadyState] = useState<number>(WebSocket.CONNECTING);
   const socket = useRef<WebSocket | null>(null);
+
+  const disconnect = useCallback(() => {
+    if (socket.current) {
+      socket.current.close();
+      socket.current = null;
+      setReadyState(WebSocket.CLOSED);
+    }
+  }, []);
 
   useEffect(() => {
     if (!url) return;
@@ -29,7 +37,7 @@ const useWebSocket = (url: string) => {
     }
   };
 
-  return { message, readyState, sendMessage };
+  return { message, readyState, sendMessage, disconnect, socket: socket.current };
 };
 
 export default useWebSocket;

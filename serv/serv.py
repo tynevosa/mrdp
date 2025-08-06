@@ -1,9 +1,10 @@
 import tornado.ioloop
 import tornado.web
 import tornado.websocket
-import pyautogui
-import base64
+import mss
 from io import BytesIO
+from PIL import Image
+import pyautogui
 import time
 import json
 
@@ -12,6 +13,7 @@ zone = (0, 0, 100, 100)
 class WebSocketHandler(tornado.websocket.WebSocketHandler):
     shrink = 32
     stream_on = False
+    previous_screenshot = None  # Store previous screenshot data
 
     def open(self):
         print("WebSocket opened")
@@ -61,32 +63,42 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             if self.stream_on:
                 self.stream_capture()
 
-    def send_ss(self):
-        self.write_message(json.dumps({
-            'event': "capture",
-            'param': self.screenshot(),
-        }))
-
     def stream_capture(self):
         if self.stream_on:
             self.send_ss()
             tornado.ioloop.IOLoop.current().call_later(0.05, self.stream_capture)
 
-    def screenshot(self):
-        ss = pyautogui.screenshot(region=zone)
-        x,y,w,h = zone
-        rw, rh = w, h
-        if w < h:
-            rw = self.shrink
-            rh = int(h / w * self.shrink)
-        if w >= h:
-            rw = int(w / h * self.shrink)
-            rh = self.shrink
-        ss = ss.resize((rw, rh))
-        buffered = BytesIO()
-        ss.save(buffered, format="PNG")
-        base64_image = base64.b64encode(buffered.getvalue()).decode()
-        return base64_image
+    def send_ss(self):
+        img_bytes = self.screenshot_binary()
+        if img_bytes and self.previous_screenshot != img_bytes:
+            self.previous_screenshot = img_bytes
+            self.write_message(img_bytes, binary=True)
+
+    def screenshot_binary(self):
+        x, y, w, h = zone
+        with mss.mss() as sct:
+            monitor = {"top": y, "left": x, "width": w, "height": h}
+            try:
+                sct_img = sct.grab(monitor)
+                img = Image.frombytes("RGB", sct_img.size, sct_img.rgb)
+
+                # Resize image for shrink ratio
+                rw, rh = w, h
+                if w < h:
+                    rw = self.shrink
+                    rh = int(h / w * self.shrink)
+                else:
+                    rw = int(w / h * self.shrink)
+                    rh = self.shrink
+                img = img.resize((rw, rh))
+
+                # Compress to JPEG
+                buffered = BytesIO()
+                img.save(buffered, format="JPEG", quality=60)
+                return buffered.getvalue()
+            except Exception as e:
+                print("Screenshot failed:", e)
+                return None
 
 app = tornado.web.Application([
     (r"/ws", WebSocketHandler),
