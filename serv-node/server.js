@@ -6,6 +6,7 @@ import puppeteer from 'puppeteer';
 import sharp from 'sharp';
 
 const PORT = Number(process.env.PORT || 8888);
+const HOST = process.env.HOST || '0.0.0.0';
 const WIDTH = 800;
 const HEIGHT = 800;
 const CHROME_HEIGHT = 48;
@@ -383,8 +384,8 @@ async function main() {
     });
   });
 
-  server.listen(PORT, () => {
-    console.log(`Starting WS on :${PORT}/ws ...`);
+  server.listen(PORT, HOST, () => {
+    console.log(`Starting WS on ${HOST}:${PORT}/ws ...`);
   });
 
   const shutdown = async () => {
