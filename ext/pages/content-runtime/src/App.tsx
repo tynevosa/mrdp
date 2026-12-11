@@ -255,7 +255,7 @@ function App() {
           //   param: mousePos,
           // });
         }
-        if (e.code === 'KeyF') {
+        if (e.code === 'KeyS') {
           setIsHidden(prev => !prev);
         }
       }
