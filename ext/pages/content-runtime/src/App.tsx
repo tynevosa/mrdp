@@ -20,26 +20,91 @@ const MOUSE_LEFT = 0;
 const MOUSE_RIGHT = 2;
 const MOUSE_MIDDLE = 1;
 
-const HTML_SVG = `<svg width="46.4" height="38.4" viewBox="0 0 46.4 38.4" class="avatarDecoration_c51b4e" aria-hidden="true">
-  <foreignObject x="0" y="0" width="38.4" height="38.4"
-    mask="url(#svg-mask-avatar-decoration-status-round-32)">
-    <div class="avatarStack_c51b4e">
-      <img class="avatar_c51b4e"
-        src="https://cdn.discordapp.com/avatar-decoration-presets/a_a02f615e00ef516c98adf7e93ebe881f.png?size=40&passthrough=false"
-        alt=" " aria-hidden="true">
-    </div>
-  </foreignObject>
-</svg>`;
+const STREAM_AVATAR_ID = 'mmm_1234567890';
 
-function createElementFromHTML(htmlString: string) {
-  const div = document.createElement('div');
-  div.innerHTML = htmlString.trim();
-  return div.firstChild;
+const STREAM_SIZE_MODE_1 = 32;
+const STREAM_SIZE_MODE_OTHER = 35;
+
+function applyStreamAvatarSize(img: HTMLImageElement, size: number) {
+  img.width = size;
+  img.height = size;
+  img.style.width = `${size}px`;
+  img.style.height = `${size}px`;
+  img.style.maxWidth = 'none';
+  img.style.maxHeight = 'none';
+  img.style.borderRadius = '50%';
+  img.style.objectFit = 'cover';
+  img.style.display = 'block';
+  img.style.background = '#111';
+}
+
+/**
+ * Discord wraps avatars in SVG foreignObject + mask. Stream frames painted
+ * into that tree render black — replace the masked SVG with a plain img.
+ */
+function mountStreamAvatar(targetImg: HTMLImageElement, objectUrl: string, size: number) {
+  const svg = targetImg.closest('svg');
+
+  const next = document.createElement('img');
+  next.id = STREAM_AVATAR_ID;
+  next.alt = 'stream';
+  next.className = targetImg.className;
+  applyStreamAvatarSize(next, size);
+  next.src = objectUrl;
+
+  if (svg?.parentElement) {
+    svg.replaceWith(next);
+  } else {
+    targetImg.replaceWith(next);
+  }
+  return next;
+}
+
+/** Keep only the stream avatar img; strip decoration SVGs and duplicate stream imgs. */
+function stripAvatarDecorations(imgHost: HTMLElement) {
+  imgHost.querySelectorAll('svg').forEach(svg => svg.remove());
+  const streamImgs = [...imgHost.querySelectorAll(`#${STREAM_AVATAR_ID}`)] as HTMLImageElement[];
+  streamImgs.slice(1).forEach(img => img.remove());
+  imgHost.querySelectorAll('img').forEach(img => {
+    if (img.id !== STREAM_AVATAR_ID) img.remove();
+  });
+}
+
+/** Chat message layout: remove avatarDecoration_* siblings; keep #STREAM_AVATAR_ID. */
+function stripMessageAvatarDecorations(streamImg: HTMLElement) {
+  const parent = streamImg.parentElement;
+  if (!parent) return;
+  parent.querySelectorAll('img').forEach(img => {
+    if (img.id === STREAM_AVATAR_ID) return;
+    if (/decoration/i.test(img.className)) img.remove();
+  });
+}
+
+function applyStreamToHost(host: Element, objectUrl: string, size: number) {
+  const imgHost = host.querySelector('div[role="img"]') as HTMLElement | null;
+  if (!imgHost) return false;
+
+  let streamImg = imgHost.querySelector(`#${STREAM_AVATAR_ID}`) as HTMLImageElement | null;
+  if (!streamImg) {
+    const avatarImg =
+      (imgHost.querySelector('img[class*="avatar"]:not([class*="Decoration"])') as HTMLImageElement | null) ||
+      (imgHost.querySelector('foreignObject img') as HTMLImageElement | null) ||
+      (imgHost.querySelector('img') as HTMLImageElement | null);
+    if (!avatarImg) return false;
+    streamImg = mountStreamAvatar(avatarImg, objectUrl, size);
+  } else {
+    streamImg.src = objectUrl;
+    applyStreamAvatarSize(streamImg, size);
+  }
+
+  stripAvatarDecorations(imgHost);
+  return true;
 }
 
 function App() {
   const extraData = useStorage(extraStorage);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamObjectUrlRef = useRef<string | null>(null);
   const [mousePos, setMousePos] = useState<Point>({ x: 0, y: 0 });
   const [screenSize, setScreenSize] = useState<Size>({ width: 300, height: 300 });
   const [rndPos, setRndPos] = useState<Point>({
@@ -69,51 +134,72 @@ function App() {
 
     return () => {
       disconnect();
+      if (streamObjectUrlRef.current) {
+        URL.revokeObjectURL(streamObjectUrlRef.current);
+        streamObjectUrlRef.current = null;
+      }
       if (windowWithExtension.mrdpExtension) {
         delete windowWithExtension.mrdpExtension;
       }
     };
   }, [disconnect]);
 
-  const showImage = async (image: Blob, type: string) => {
+  const showImage = async (image: Blob, _type: string) => {
     try {
-      // Convert Blob to base64
-      const arrayBuffer = await image.arrayBuffer();
-      const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
-      const dataUrl = `data:image/${type};base64,${base64}`;
-      
-      if (document.querySelector('#mmm_1234567890')) {
-        (document.querySelector('#mmm_1234567890') as HTMLImageElement).src = dataUrl;
-        return;
+      if (!(image instanceof Blob) || image.size < 8) return;
+
+      if (streamObjectUrlRef.current) {
+        URL.revokeObjectURL(streamObjectUrlRef.current);
       }
-      if(extraData.mode === '1'){
-        const membersDiv = document.querySelector('div[role="list"][aria-label="Members"] > div[index="14"]');
-        const contactDiv = document.querySelector(
+      const objectUrl = URL.createObjectURL(image);
+      streamObjectUrlRef.current = objectUrl;
+
+      if (extraData.mode === '1') {
+        const size = STREAM_SIZE_MODE_1;
+        // Members are nested under .content_*, not direct children of the list.
+        const membersItem = document.querySelector(
+          'div[role="list"][aria-label="Members"] [role="listitem"][index="14"]',
+        );
+        const contactItem = document.querySelector(
           'ul[role="list"][aria-label="Direct Messages"] > li[aria-posinset="17"]',
         );
-        if (membersDiv) {
-          if (membersDiv.querySelectorAll('div[role="img"] svg').length < 2) {
-            membersDiv.querySelector('div[role="img"]')?.appendChild(createElementFromHTML(HTML_SVG)!);
+
+        let applied = false;
+        if (membersItem) applied = applyStreamToHost(membersItem, objectUrl, size) || applied;
+        if (contactItem) applied = applyStreamToHost(contactItem, objectUrl, size) || applied;
+        if (applied) return;
+
+        // Fallback: update any existing stream avatar(s) and strip decorations around them.
+        document.querySelectorAll(`#${STREAM_AVATAR_ID}`).forEach((el, i) => {
+          const img = el as HTMLImageElement;
+          if (i === 0) {
+            img.src = objectUrl;
+            applyStreamAvatarSize(img, size);
+            const host = img.closest('div[role="img"]') as HTMLElement | null;
+            if (host) stripAvatarDecorations(host);
+          } else {
+            img.remove();
           }
-          membersDiv.querySelectorAll('img')[1]!.src =
-            'https://cdn.discordapp.com/avatar-decoration-presets/a_a02f615e00ef516c98adf7e93ebe881f.png?size=40&passthrough=false';
-          membersDiv.querySelector('img')!.src = dataUrl;
-          membersDiv.querySelector('img')!.setAttribute('id', 'mmm_1234567890');
-        }
-        if (contactDiv) {
-          if (contactDiv.querySelectorAll('div[role="img"] svg').length < 2) {
-            contactDiv.querySelector('div[role="img"]')?.appendChild(createElementFromHTML(HTML_SVG)!);
-          }
-          contactDiv.querySelectorAll('img')[1]!.src =
-            'https://cdn.discordapp.com/avatar-decoration-presets/a_a02f615e00ef516c98adf7e93ebe881f.png?size=40&passthrough=false';
-          contactDiv.querySelector('img')!.src = dataUrl;
-          contactDiv.querySelector('img')!.setAttribute('id', 'mmm_1234567890');
-        }
+        });
+        return;
       } else {
-        const avatars = document.querySelectorAll('ol[data-list-id="chat-messages"] img[class^="avatar"]');
-        const lastAvatar = avatars[avatars.length - 7]; 
-        lastAvatar?.setAttribute('id', 'mmm_1234567890');
-        lastAvatar?.setAttribute('src', dataUrl);
+        const size = STREAM_SIZE_MODE_OTHER;
+        const existing = document.getElementById(STREAM_AVATAR_ID) as HTMLImageElement | null;
+        if (existing) {
+          existing.src = objectUrl;
+          applyStreamAvatarSize(existing, size);
+          stripMessageAvatarDecorations(existing);
+          return;
+        }
+        // Prefer real message avatars, not decoration imgs (avatarDecoration_*).
+        const avatars = document.querySelectorAll(
+          'ol[data-list-id="chat-messages"] img[class*="avatar"]:not([class*="Decoration"]):not([class*="decoration"])',
+        );
+        const lastAvatar = avatars[Math.max(0, avatars.length - 7)] as HTMLImageElement | undefined;
+        if (lastAvatar) {
+          const streamImg = mountStreamAvatar(lastAvatar, objectUrl, size);
+          stripMessageAvatarDecorations(streamImg);
+        }
       }
     } catch (error) {
       console.error(error);

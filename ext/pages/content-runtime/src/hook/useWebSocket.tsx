@@ -17,6 +17,7 @@ const useWebSocket = (url: string) => {
     if (!url) return;
 
     const ws = new WebSocket(url);
+    ws.binaryType = 'blob';
 
     ws.onopen = () => setReadyState(ws.readyState);
     ws.onmessage = event => setMessage(event.data);
