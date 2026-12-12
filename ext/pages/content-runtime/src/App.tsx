@@ -331,64 +331,64 @@ function App() {
     (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey) {
         if (e.code === 'KeyQ') {
-          const text = document.querySelector('div[role="textbox"]')?.textContent;
+          e.preventDefault();
+          const textbox = document.querySelector('div[role="textbox"]') as HTMLElement | null;
+          const text = (textbox?.innerText ?? textbox?.textContent ?? '').replace(/\u200b/g, '').trimEnd();
           if (text) sendMessage({ event: 'write', param: text });
         }
         if (e.code === 'KeyX') {
+          e.preventDefault();
           setIsSuspend(prev => !prev);
-          // sendMessage({
-          //   event: 'rclick',
-          //   param: mousePos,
-          // });
         }
         if (e.code === 'KeyS') {
+          e.preventDefault();
           setIsHidden(prev => !prev);
         }
       }
     },
-    [mousePos],
+    [sendMessage],
   );
 
-  const handleDocumentKeyDown = (e: KeyboardEvent) => {
-    if (e.altKey) {
-      if (['Alt', 'Control', 'Shift'].includes(e.key)) return;
-      sendMessage({ event: 'key', param: e.key });
-    }
-    if (e.ctrlKey) {
-      if (e.key === 'ArrowUp') {
-        sendMessage({
-          event: 'scroll',
-          param: { x: 0, y: 1 },
-        });
+  const handleDocumentKeyDown = useCallback(
+    (e: KeyboardEvent) => {
+      if (['Alt', 'Control', 'Shift', 'Meta'].includes(e.key)) return;
+
+      // Ctrl+Shift+Enter → remote Enter
+      if (e.ctrlKey && e.shiftKey && e.key === 'Enter') {
+        e.preventDefault();
+        sendMessage({ event: 'key', param: 'Enter' });
+        return;
       }
-      if (e.key === 'ArrowDown') {
-        sendMessage({
-          event: 'scroll',
-          param: { x: 0, y: -1 },
-        });
+
+      if (e.ctrlKey && e.altKey) {
+        e.preventDefault();
+        sendMessage({ event: 'ctrl-key', param: e.key });
+        return;
       }
-    }
-    if (e.ctrlKey && e.altKey) {
-      if (['Alt', 'Control', 'Shift'].includes(e.key)) return;
-      sendMessage({ event: 'ctrl-key', param: e.key });
-    }
-  };
+
+      if (e.altKey && !e.ctrlKey) {
+        e.preventDefault();
+        sendMessage({ event: 'key', param: e.key });
+        return;
+      }
+
+      if (e.ctrlKey && !e.shiftKey) {
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          sendMessage({ event: 'scroll', param: { x: 0, y: 1 } });
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          sendMessage({ event: 'scroll', param: { x: 0, y: -1 } });
+        }
+      }
+    },
+    [sendMessage],
+  );
 
   useEffect(() => {
     document.addEventListener('keypress', handleDocumentKeyPress);
     document.addEventListener('keydown', handleDocumentKeyDown);
-    // document.querySelector('button[aria-label="Open GIF picker"]')?.addEventListener('contextmenu', event => {
-    //   sendMessage({
-    //     event: 'scroll',
-    //     param: { x: 0, y: 1 },
-    //   });
-    // });
-    // document.querySelector('button[aria-label="Open sticker picker"]')?.addEventListener('contextmenu', event => {
-    //   sendMessage({
-    //     event: 'scroll',
-    //     param: { x: 0, y: -1 },
-    //   });
-    // });
 
     const boundRect = document.querySelector('main')?.getBoundingClientRect();
     if (boundRect && mainRef.current) {
@@ -400,7 +400,7 @@ function App() {
       document.removeEventListener('keypress', handleDocumentKeyPress);
       document.removeEventListener('keydown', handleDocumentKeyDown);
     };
-  }, []);
+  }, [handleDocumentKeyPress, handleDocumentKeyDown]);
 
   return (
     <div

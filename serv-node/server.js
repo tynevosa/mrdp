@@ -265,9 +265,7 @@ async function handleEvent(ws, data) {
         urlDraft = text;
         break;
       }
-      for (const ch of text) {
-        await page.keyboard.type(ch, { delay: 200 });
-      }
+      await page.keyboard.type(text, { delay: 50 });
       break;
     }
     case 'key': {
@@ -287,12 +285,17 @@ async function handleEvent(ws, data) {
       await page.keyboard.press(param);
       break;
     }
-    case 'ctrl-key':
+    case 'ctrl-key': {
       if (urlFocused) break;
+      const key = param === 'Enter' ? 'Enter' : String(param ?? '');
       await page.keyboard.down('Control');
-      await page.keyboard.press(param);
-      await page.keyboard.up('Control');
+      try {
+        await page.keyboard.press(key);
+      } finally {
+        await page.keyboard.up('Control');
+      }
       break;
+    }
     case 'mouse': {
       if (Number(param.y) < CHROME_HEIGHT) break;
       const p = toPagePoint(param);
