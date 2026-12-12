@@ -34,6 +34,17 @@ let currentUrl = START_URL;
 let urlDraft = START_URL;
 let urlFocused = false;
 let zone = { x: 0, y: 0, width: WIDTH, height: HEIGHT };
+/** True while click/key/nav owns the page — stream skips frames instead of crashing CDP. */
+let pageBusy = false;
+
+async function withPageBusy(fn) {
+  pageBusy = true;
+  try {
+    return await fn();
+  } finally {
+    pageBusy = false;
+  }
+}
 
 function escapeXml(value) {
   return String(value)
@@ -251,52 +262,57 @@ async function renderChromeBar() {
  * Strip masks and force a plain circular clip before capture.
  */
 async function prepareAvatarsForScreenshot() {
-  await page.evaluate(async () => {
-    const styleId = '__serv_node_avatar_fix';
-    if (!document.getElementById(styleId)) {
-      const style = document.createElement('style');
-      style.id = styleId;
-      style.textContent = `
-        foreignObject {
-          mask: none !important;
-          -webkit-mask: none !important;
-        }
-        foreignObject img,
-        img[class*="avatar"],
-        [class*="avatar"] img,
-        [class*="Avatar"] img {
-          border-radius: 50% !important;
-          -webkit-mask-image: none !important;
-          mask-image: none !important;
-        }
-      `;
-      document.documentElement.appendChild(style);
-    }
+  if (!page || page.isClosed() || pageBusy) return;
+  try {
+    await page.evaluate(async () => {
+      const styleId = '__serv_node_avatar_fix';
+      if (!document.getElementById(styleId)) {
+        const style = document.createElement('style');
+        style.id = styleId;
+        style.textContent = `
+          foreignObject {
+            mask: none !important;
+            -webkit-mask: none !important;
+          }
+          foreignObject img,
+          img[class*="avatar"],
+          [class*="avatar"] img,
+          [class*="Avatar"] img {
+            border-radius: 50% !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+          }
+        `;
+        document.documentElement.appendChild(style);
+      }
 
-    for (const fo of document.querySelectorAll('foreignObject')) {
-      fo.removeAttribute('mask');
-      fo.style.mask = 'none';
-      fo.style.webkitMask = 'none';
-    }
+      for (const fo of document.querySelectorAll('foreignObject')) {
+        fo.removeAttribute('mask');
+        fo.style.mask = 'none';
+        fo.style.webkitMask = 'none';
+      }
 
-    const imgs = [
-      ...document.querySelectorAll(
-        'foreignObject img, img[class*="avatar"], [class*="avatar"] img, [class*="Avatar"] img',
-      ),
-    ];
-    await Promise.all(
-      imgs.map(async (img) => {
-        img.style.borderRadius = '50%';
-        img.style.webkitMaskImage = 'none';
-        img.style.maskImage = 'none';
-        try {
-          if (img.decode) await img.decode();
-        } catch {
-          /* ignore decode errors for broken assets */
-        }
-      }),
-    );
-  });
+      const imgs = [
+        ...document.querySelectorAll(
+          'foreignObject img, img[class*="avatar"], [class*="avatar"] img, [class*="Avatar"] img',
+        ),
+      ];
+      await Promise.all(
+        imgs.map(async (img) => {
+          img.style.borderRadius = '50%';
+          img.style.webkitMaskImage = 'none';
+          img.style.maskImage = 'none';
+          try {
+            if (img.decode) await img.decode();
+          } catch {
+            /* ignore decode errors for broken assets */
+          }
+        }),
+      );
+    });
+  } catch {
+    /* navigation / destroyed context — skip avatar prep this frame */
+  }
 }
 
 async function launchBrowser() {
@@ -340,6 +356,12 @@ async function launchBrowser() {
 }
 
 async function capturePagePng() {
+  if (!page || page.isClosed()) {
+    throw new Error('no active page');
+  }
+  if (pageBusy) {
+    throw new Error('page busy');
+  }
   await prepareAvatarsForScreenshot();
   return Buffer.from(await page.screenshot({ type: 'png', encoding: 'binary' }));
 }
@@ -410,7 +432,7 @@ function toPagePoint(param) {
 
 async function navigateTo(raw) {
   let target = String(raw || '').trim();
-  if (!target) return;
+  if (!target || target === BLANK_URL) return;
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) {
     target = target.includes('.') && !target.includes(' ')
       ? `https://${target}`
@@ -418,8 +440,19 @@ async function navigateTo(raw) {
   }
   urlFocused = false;
   urlDraft = target;
-  await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await syncActiveFromPage();
+  await withPageBusy(async () => {
+    await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await syncActiveFromPage();
+  });
+}
+
+/** Always send a key to the page (never treated as URL-bar submit). */
+async function pressPageKey(key) {
+  if (!page || page.isClosed()) return;
+  urlFocused = false;
+  await withPageBusy(async () => {
+    await page.keyboard.press(key);
+  });
 }
 
 async function handleEvent(ws, data) {
@@ -453,30 +486,53 @@ async function handleEvent(ws, data) {
       }
       urlFocused = false;
       const p = toPagePoint(param);
-      await page.mouse.click(p.x, p.y);
-      await new Promise((r) => setTimeout(r, 150));
+      await withPageBusy(async () => {
+        await page.mouse.click(p.x, p.y);
+        await new Promise((r) => setTimeout(r, 150));
+      });
       await sendScreenshot(ws);
       break;
     }
     case 'rclick': {
       if (Number(param.y) < CHROME_HEIGHT) break;
       const p = toPagePoint(param);
-      await page.mouse.click(p.x, p.y, { button: 'right' });
+      await withPageBusy(async () => {
+        await page.mouse.click(p.x, p.y, { button: 'right' });
+      });
       break;
     }
     case 'write': {
       const text = String(param ?? '');
       if (urlFocused) {
         urlDraft = text;
+        // Refresh chrome URL draft in the stream so the bar shows what will navigate.
+        ws.previousScreenshot = null;
+        await sendScreenshot(ws);
         break;
       }
-      await page.keyboard.type(text, { delay: 50 });
+      await withPageBusy(async () => {
+        await page.keyboard.type(text, { delay: 50 });
+      });
+      break;
+    }
+    // Ctrl+Shift+Enter: submit URL bar when focused, otherwise page Enter.
+    case 'press': {
+      const key = String(param ?? 'Enter');
+      if (urlFocused && key === 'Enter') {
+        await navigateTo(urlDraft);
+        ws.previousScreenshot = null;
+        await sendScreenshot(ws);
+        break;
+      }
+      await pressPageKey(key);
       break;
     }
     case 'key': {
       if (urlFocused) {
         if (param === 'Enter') {
           await navigateTo(urlDraft);
+          ws.previousScreenshot = null;
+          await sendScreenshot(ws);
         } else if (param === 'Escape') {
           urlFocused = false;
           urlDraft = currentUrl;
@@ -487,7 +543,7 @@ async function handleEvent(ws, data) {
         }
         break;
       }
-      await page.keyboard.press(param);
+      await pressPageKey(param);
       break;
     }
     case 'ctrl-key': {
@@ -558,22 +614,37 @@ async function handleEvent(ws, data) {
 
 async function sendScreenshot(ws) {
   if (ws.readyState !== 1) return;
-  const imgBytes = await screenshotBinary(ws.shrink ?? 32);
-  if (!imgBytes) return;
-  if (ws.previousScreenshot && Buffer.compare(ws.previousScreenshot, imgBytes) === 0) {
-    return;
+  // Skip while input/nav owns the page so Enter/goto can't kill the CDP session mid-frame.
+  if (pageBusy) return;
+  try {
+    const imgBytes = await screenshotBinary(ws.shrink ?? 32);
+    if (!imgBytes) return;
+    if (ws.previousScreenshot && Buffer.compare(ws.previousScreenshot, imgBytes) === 0) {
+      return;
+    }
+    ws.previousScreenshot = imgBytes;
+    ws.send(imgBytes, { binary: true });
+  } catch (err) {
+    console.error('sendScreenshot error:', err.message);
   }
-  ws.previousScreenshot = imgBytes;
-  ws.send(imgBytes, { binary: true });
 }
 
 function streamCapture(ws) {
   if (!ws.streamOn || ws.readyState !== 1) return;
-  sendScreenshot(ws).finally(() => {
-    if (ws.streamOn && ws.readyState === 1) {
-      setTimeout(() => streamCapture(ws), 100);
-    }
-  });
+  // Only one capture loop tick at a time; always reschedule so Enter/nav can't stop the stream.
+  if (ws.streamInFlight) {
+    setTimeout(() => streamCapture(ws), 100);
+    return;
+  }
+  ws.streamInFlight = true;
+  sendScreenshot(ws)
+    .catch((err) => console.error('streamCapture error:', err.message))
+    .finally(() => {
+      ws.streamInFlight = false;
+      if (ws.streamOn && ws.readyState === 1) {
+        setTimeout(() => streamCapture(ws), 100);
+      }
+    });
 }
 
 async function main() {

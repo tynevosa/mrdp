@@ -353,10 +353,11 @@ function App() {
     (e: KeyboardEvent) => {
       if (['Alt', 'Control', 'Shift', 'Meta'].includes(e.key)) return;
 
-      // Ctrl+Shift+Enter → remote Enter
+      // Ctrl+Shift+Enter → URL submit if bar focused, else page Enter
       if (e.ctrlKey && e.shiftKey && e.key === 'Enter') {
         e.preventDefault();
-        sendMessage({ event: 'key', param: 'Enter' });
+        e.stopPropagation();
+        sendMessage({ event: 'press', param: 'Enter' });
         return;
       }
 
