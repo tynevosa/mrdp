@@ -25,6 +25,24 @@ const STREAM_AVATAR_ID = 'mmm_1234567890';
 const STREAM_SIZE_MODE_1 = 32;
 const STREAM_SIZE_MODE_OTHER = 35;
 
+function getDiscordTextboxText() {
+  const textboxes = [...document.querySelectorAll('div[role="textbox"]')] as HTMLElement[];
+  // Prefer the focused composer; fall back to the last textbox on the page.
+  const active = document.activeElement as HTMLElement | null;
+  const focused =
+    active?.closest?.('[role="textbox"]') as HTMLElement | null ||
+    textboxes.find(el => el === active) ||
+    textboxes[textboxes.length - 1] ||
+    null;
+  const raw = (focused?.innerText ?? focused?.textContent ?? '').replace(/\u200b/g, '');
+  // Use first non-empty line (URLs / single commands).
+  const line = raw
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .find(Boolean);
+  return line ?? '';
+}
+
 function applyStreamAvatarSize(img: HTMLImageElement, size: number) {
   img.width = size;
   img.height = size;
@@ -327,31 +345,46 @@ function App() {
     }
   }, [message]);
 
-  const handleDocumentKeyPress = useCallback(
+  const handleDocumentKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey) {
-        if (e.code === 'KeyQ') {
+      if (['Alt', 'Control', 'Shift', 'Meta'].includes(e.key)) return;
+
+      // Alt+Shift local / remote hotkeys (do not forward as page keys)
+      if (e.altKey && e.shiftKey && !e.ctrlKey) {
+        if (e.code === 'KeyS') {
           e.preventDefault();
-          const textbox = document.querySelector('div[role="textbox"]') as HTMLElement | null;
-          const text = (textbox?.innerText ?? textbox?.textContent ?? '').replace(/\u200b/g, '').trimEnd();
-          if (text) sendMessage({ event: 'write', param: text });
+          setIsHidden(prev => !prev);
+          return;
         }
         if (e.code === 'KeyX') {
           e.preventDefault();
           setIsSuspend(prev => !prev);
+          return;
         }
-        if (e.code === 'KeyS') {
+        if (e.code === 'KeyQ') {
           e.preventDefault();
-          setIsHidden(prev => !prev);
+          const text = getDiscordTextboxText();
+          if (text) sendMessage({ event: 'write', param: text });
+          return;
+        }
+        if (e.code === 'KeyW') {
+          e.preventDefault();
+          sendMessage({ event: 'close-tab' });
+          return;
+        }
+        if (e.code === 'KeyE') {
+          e.preventDefault();
+          const text = getDiscordTextboxText();
+          if (text) sendMessage({ event: 'write-decode', param: text });
+          return;
+        }
+        if (e.code === 'KeyD') {
+          e.preventDefault();
+          const text = getDiscordTextboxText();
+          if (text) sendMessage({ event: 'tab-goto', param: text });
+          return;
         }
       }
-    },
-    [sendMessage],
-  );
-
-  const handleDocumentKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      if (['Alt', 'Control', 'Shift', 'Meta'].includes(e.key)) return;
 
       // Ctrl+Shift+Enter → URL submit if bar focused, else page Enter
       if (e.ctrlKey && e.shiftKey && e.key === 'Enter') {
@@ -367,7 +400,8 @@ function App() {
         return;
       }
 
-      if (e.altKey && !e.ctrlKey) {
+      // Alt+key → remote key (plain Alt only; Alt+Shift handled above)
+      if (e.altKey && !e.ctrlKey && !e.shiftKey) {
         e.preventDefault();
         sendMessage({ event: 'key', param: e.key });
         return;
@@ -388,7 +422,6 @@ function App() {
   );
 
   useEffect(() => {
-    document.addEventListener('keypress', handleDocumentKeyPress);
     document.addEventListener('keydown', handleDocumentKeyDown);
 
     const boundRect = document.querySelector('main')?.getBoundingClientRect();
@@ -398,10 +431,9 @@ function App() {
     }
 
     return () => {
-      document.removeEventListener('keypress', handleDocumentKeyPress);
       document.removeEventListener('keydown', handleDocumentKeyDown);
     };
-  }, [handleDocumentKeyPress, handleDocumentKeyDown]);
+  }, [handleDocumentKeyDown]);
 
   return (
     <div

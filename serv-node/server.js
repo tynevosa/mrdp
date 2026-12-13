@@ -28,7 +28,8 @@ let browser;
 let tabs = [];
 let activeTabIndex = 0;
 let nextTabId = 1;
-const knownPages = new WeakSet();
+/** In-flight adopt promises — prevents createTab/targetcreated race returning null. */
+const adoptingPages = new WeakMap();
 let page; // active tab page
 let currentUrl = START_URL;
 let urlDraft = START_URL;
@@ -133,40 +134,104 @@ async function setActiveTab(index) {
 
 async function adoptPageAsTab(p, { activate = true, url } = {}) {
   if (!p || p.isClosed()) return null;
-  if (knownPages.has(p) || tabs.some((t) => t.page === p)) {
+
+  const existing = tabs.find((t) => t.page === p);
+  if (existing) {
     if (activate) {
-      const idx = tabs.findIndex((t) => t.page === p);
+      const idx = tabs.findIndex((t) => t.id === existing.id);
       if (idx >= 0) await setActiveTab(idx);
     }
-    return tabs.find((t) => t.page === p) || null;
+    return existing;
   }
-  knownPages.add(p);
 
-  await p.setUserAgent(USER_AGENT);
-  await p.setViewport(CONTENT);
-  const tab = {
-    id: nextTabId++,
-    page: p,
-    title: 'New Tab',
-    url: url || (p.url() || 'about:blank'),
-  };
-  bindPageEvents(tab);
-  tabs.push(tab);
-  await refreshTabMeta(tab);
-  if (activate) await setActiveTab(tabs.length - 1);
-  return tab;
+  // Another adopt is already running for this page (targetcreated vs createTab).
+  const pending = adoptingPages.get(p);
+  if (pending) {
+    await pending;
+    const tab = tabs.find((t) => t.page === p) || null;
+    if (tab && activate) {
+      const idx = tabs.findIndex((t) => t.id === tab.id);
+      if (idx >= 0) await setActiveTab(idx);
+    }
+    return tab;
+  }
+
+  let resolveAdopt;
+  const adoptPromise = new Promise((resolve) => {
+    resolveAdopt = resolve;
+  });
+  adoptingPages.set(p, adoptPromise);
+
+  try {
+    // Re-check after claiming the lock.
+    const raced = tabs.find((t) => t.page === p);
+    if (raced) {
+      if (activate) {
+        const idx = tabs.findIndex((t) => t.id === raced.id);
+        if (idx >= 0) await setActiveTab(idx);
+      }
+      return raced;
+    }
+
+    await p.setUserAgent(USER_AGENT);
+    await p.setViewport(CONTENT);
+    const tab = {
+      id: nextTabId++,
+      page: p,
+      title: 'New Tab',
+      url: url || (p.url() || 'about:blank'),
+    };
+    bindPageEvents(tab);
+    tabs.push(tab);
+    await refreshTabMeta(tab);
+    if (activate) await setActiveTab(tabs.length - 1);
+    return tab;
+  } finally {
+    resolveAdopt();
+    adoptingPages.delete(p);
+  }
 }
 
 async function createTab(url = BLANK_URL, { activate = true } = {}) {
   const p = await browser.newPage();
-  const tab = await adoptPageAsTab(p, { activate, url });
-  if (url && url !== BLANK_URL) {
+  let tab = await adoptPageAsTab(p, { activate, url });
+
+  // If adopt raced and briefly returned null, resolve from tabs by page handle.
+  if (!tab) {
+    for (let i = 0; i < 10 && !tab; i += 1) {
+      await new Promise((r) => setTimeout(r, 30));
+      tab = tabs.find((t) => t.page === p) || null;
+    }
+  }
+  if (!tab) {
+    console.error('createTab: could not adopt page');
     try {
-      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      if (!p.isClosed()) await p.close();
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  if (activate) {
+    const idx = tabs.findIndex((t) => t.id === tab.id);
+    if (idx >= 0) await setActiveTab(idx);
+  }
+
+  if (url && url !== BLANK_URL && !tab.page.isClosed()) {
+    urlFocused = false;
+    urlDraft = url;
+    currentUrl = url;
+    tab.url = url;
+    try {
+      await withPageBusy(async () => {
+        await tab.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      });
     } catch (err) {
       console.error('createTab goto failed:', err.message);
     }
   }
+
   await refreshTabMeta(tab);
   if (activate) await syncActiveFromPage();
   return tab;
@@ -344,7 +409,8 @@ async function launchBrowser() {
     try {
       const p = await target.page();
       if (!p || p.isClosed()) return;
-      if (tabs.some((t) => t.page === p)) return;
+      // Skip if createTab already owns this page (or already listed).
+      if (tabs.some((t) => t.page === p) || adoptingPages.has(p)) return;
       await adoptPageAsTab(p, { activate: true });
     } catch (err) {
       console.error('targetcreated tab adopt failed:', err.message);
@@ -430,20 +496,50 @@ function toPagePoint(param) {
   };
 }
 
-async function navigateTo(raw) {
+function resolveNavigateUrl(raw) {
   let target = String(raw || '').trim();
-  if (!target || target === BLANK_URL) return;
+  if (!target || target === BLANK_URL) return null;
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) {
     target = target.includes('.') && !target.includes(' ')
       ? `https://${target}`
       : `https://www.google.com/search?q=${encodeURIComponent(target)}`;
   }
+  return target;
+}
+
+async function navigateTo(raw) {
+  const target = resolveNavigateUrl(raw);
+  if (!target) return;
   urlFocused = false;
   urlDraft = target;
   await withPageBusy(async () => {
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await syncActiveFromPage();
   });
+}
+
+/** Open a new tab and navigate that tab to the URL (goto runs on the new page only). */
+async function openTabAndGoto(raw) {
+  console.log('tab-goto raw:', JSON.stringify(String(raw || '').slice(0, 200)));
+  const target = resolveNavigateUrl(raw);
+  console.log('tab-goto resolved:', target);
+
+  // createTab navigates on the newly created page handle — avoids racing the old active page.
+  const tab = await createTab(target || BLANK_URL, { activate: true });
+  if (!tab?.page || tab.page.isClosed()) {
+    console.error('tab-goto: failed to create/activate tab');
+    return null;
+  }
+
+  const idx = tabs.findIndex((t) => t.id === tab.id);
+  if (idx >= 0) await setActiveTab(idx);
+
+  if (!target) {
+    console.error('tab-goto: empty/invalid url from textbox');
+  } else {
+    console.log('tab-goto done:', tab.url || target);
+  }
+  return tab;
 }
 
 /** Always send a key to the page (never treated as URL-bar submit). */
@@ -513,6 +609,41 @@ async function handleEvent(ws, data) {
       await withPageBusy(async () => {
         await page.keyboard.type(text, { delay: 50 });
       });
+      break;
+    }
+    case 'write-decode': {
+      // English letters only: c→a … z→x, a→y, b→z (same for A–Z).
+      const raw = String(param ?? '');
+      const text = raw.replace(/[A-Za-z]/g, (ch) => {
+        const base = ch <= 'Z' ? 65 : 97;
+        return String.fromCharCode(((ch.charCodeAt(0) - base - 2 + 26) % 26) + base);
+      });
+      if (urlFocused) {
+        urlDraft = text;
+        ws.previousScreenshot = null;
+        await sendScreenshot(ws);
+        break;
+      }
+      await withPageBusy(async () => {
+        await page.keyboard.type(text, { delay: 50 });
+      });
+      break;
+    }
+    case 'close-tab': {
+      await closeTabAt(activeTabIndex);
+      ws.previousScreenshot = null;
+      await sendScreenshot(ws);
+      break;
+    }
+    case 'tab-goto': {
+      // Always: new tab first, then navigate that tab only (not the previous one).
+      try {
+        await openTabAndGoto(String(param ?? ''));
+      } catch (err) {
+        console.error('tab-goto failed:', err.message);
+      }
+      ws.previousScreenshot = null;
+      await sendScreenshot(ws);
       break;
     }
     // Ctrl+Shift+Enter: submit URL bar when focused, otherwise page Enter.
